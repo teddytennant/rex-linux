@@ -649,6 +649,17 @@ uninstall) exec bash -c "\$(curl -fsSL '$REPO_RAW/install.sh')" -- --uninstall ;
 stop) pkill -f 'rex-bridge.exe' ; pkill -x rex.exe ; exit 0 ;;
 esac
 bridge='$WINDIR/rex-bridge.exe'
+# The login shell's path was fixed at install time. If it has gone (a home
+# moved to another distro, /bin/bash on NixOS), Rex falls back to asking the
+# server for powershell.exe and every new tab fails, so point it at the
+# current login shell.
+cfg='$APPDIR/config.ini'
+cur=\$(sed -n '/^# >>> rex-linux/,/^# <<< rex-linux/{/^\[shells\.login\]/,/^command/s/^command[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p}' "\$cfg" 2> /dev/null)
+if [ -n "\$cur" ] && [ ! -x "\$cur" ]; then
+	sh=\$(getent passwd "\$(id -un)" 2> /dev/null | cut -d: -f7)
+	[ -x "\${sh:-}" ] || sh=\$(command -v bash || command -v sh)
+	[ -n "\$sh" ] && sed -i "/^# >>> rex-linux/,/^# <<< rex-linux/s|^command[[:space:]]*=[[:space:]]*\$cur |command = \$sh |" "\$cfg"
+fi
 # Fonts: Wine sees only rex-fonts' set (see that script for why). While Rex is
 # closed, rebuild it if fonts changed, and once, stop Wine to make it forget
 # the fonts it registered before.
