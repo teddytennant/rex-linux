@@ -489,6 +489,18 @@ if [ -n "$vk_gpu" ]; then
 	ok "DXVK $DXVK_VERSION on $vk_gpu"
 else
 	echo wined3d > "$DATA/renderer"
+	# Fedora's wine-dxvk points Wine's own d3d11 and dxgi at DXVK through
+	# alternatives, so even the builtin DLLs need Vulkan and Rex crashes at
+	# start. With no Vulkan driver DXVK can't work for anything, so switch back.
+	if have alternatives; then
+		for g in d3d11 dxgi; do
+			cur=$(readlink -f "/etc/alternatives/wine-$g(x86-64)" 2> /dev/null) || continue
+			case $cur in */dxvk-$g.dll) ;; *) continue ;; esac
+			need_root
+			$SUDO alternatives --set "wine-$g(x86-64)" "${cur%/*}/wine-$g.dll" > /dev/null ||
+				warn "could not point wine-$g back at Wine's own DLL; Rex may crash at start"
+		done
+	fi
 	note "no Vulkan GPU found, so rendering stays on Wine's OpenGL path (slower)"
 fi
 
