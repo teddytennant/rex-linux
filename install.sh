@@ -327,7 +327,7 @@ if have vulkaninfo; then
 	vk_gpu=$(vulkaninfo --summary 2> /dev/null | awk '
 		/deviceType/ { real = $0 ~ /(INTEGRATED|DISCRETE|VIRTUAL)_GPU/ }
 		/deviceName/ && real && !name { name = $0; sub(/.*= */, "", name) }
-		END { print name }')
+		END { print name }') || true # exits 1 with no Vulkan driver at all
 fi
 
 # --- the Linux Rex server ------------------------------------------------
@@ -518,9 +518,11 @@ ui=$(pick_font "Inter" "Noto Sans" "Cantarell" "DejaVu Sans" "Liberation Sans")
 emoji=$(pick_font "Noto Color Emoji" "DejaVu Sans")
 emoji=${emoji:-DejaVu Sans}
 cfg=$APPDIR/config.ini
+# A fresh install has no config.ini until Rex first runs.
+mkdir -p "$APPDIR"
+[ -f "$cfg" ] || : > "$cfg"
 set_default() { # section key value
 	local sec=$1 key=$2 val=$3
-	[ -f "$cfg" ] || : > "$cfg"
 	if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$cfg"; then
 		return
 	elif grep -qE "^#[[:space:]]*${key}[[:space:]]*=" "$cfg"; then
