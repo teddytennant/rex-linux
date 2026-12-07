@@ -1,0 +1,84 @@
+#!/bin/sh
+# The fonts Wine sees. DirectWrite under Wine reads the names of every font
+# it is given each time Rex starts, which for a desktop's full set (Noto alone
+# is two thousand files) is most of a second. This builds a folder of links
+# to the fonts worth listing, and a fontconfig file that points at it:
+# normal widths, regular to medium and bold weights, every style of the
+# families Rex is set to use.
+#
+#   rex-fonts DATA CONFIG_INI   rebuild if a font folder or the config
+#                               changed since the last build
+#   rex-fonts --purge PREFIX    forget the fonts Wine registered before, so
+#                               it registers this set instead (Wine stopped)
+set -eu
+
+if [ "${1-}" = --purge ]; then
+	for reg in "$2/system.reg" "$2/user.reg"; do
+		[ -f "$reg" ] || continue
+		awk '
+			/^\[/ { s = $0; sub(/^\[/, "", s); sub(/\].*/, "", s) }
+			/^"/ && index($0, "Z:\\\\") && (s ~ /CurrentVersion\\\\Fonts$/ || s ~ /Wine\\\\Fonts\\\\External Fonts$/) { next }
+			{ print }' "$reg" > "$reg.new"
+		mv "$reg.new" "$reg"
+	done
+	exit 0
+fi
+
+data=$1
+cfg=$2
+dir=$data/fonts
+conf=$data/fonts.conf
+
+if [ -f "$conf" ] && [ -z "$(find /usr/share/fonts /usr/local/share/fonts \
+	"$HOME/.local/share/fonts" "$HOME/.fonts" "$cfg" -newer "$conf" -print -quit 2> /dev/null)" ]; then
+	exit 0
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+{
+	echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">'
+	echo '<fontconfig><include ignore_missing="yes">/etc/fonts/fonts.conf</include><selectfont><rejectfont>'
+	for w in ultracondensed extracondensed condensed semicondensed semiexpanded expanded extraexpanded ultraexpanded; do
+		echo "<pattern><patelt name=\"width\"><const>$w</const></patelt></pattern>"
+	done
+	for w in thin extralight light semilight book semibold extrabold black; do
+		echo "<pattern><patelt name=\"weight\"><const>$w</const></patelt></pattern>"
+	done
+	echo '<pattern><patelt name="fontformat"><string>Type 1</string></patelt></pattern>'
+	echo '</rejectfont></selectfont></fontconfig>'
+} > "$tmp/lean.conf"
+
+{
+	FONTCONFIG_FILE=$tmp/lean.conf fc-list : file
+	# Every style of the families in config.ini, so a light or semibold
+	# choice there still works.
+	if [ -f "$cfg" ]; then
+		sed -nE 's/^[[:space:]]*(font_family|ui_font_family|fallback_fonts)[[:space:]]*=[[:space:]]*([^#]*).*/\2/p' "$cfg" |
+			tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' |
+			while IFS= read -r family; do fc-list "$family" file; done
+	fi
+} | sed 's/:[[:space:]]*$//' | sort -u > "$tmp/files"
+
+# Links are named from their target, so a font keeps its path across rebuilds
+# and Wine's record of it stays valid.
+rm -rf "$dir.new"
+mkdir -p "$dir.new"
+while IFS= read -r f; do
+	[ -f "$f" ] || continue
+	ln -s "$f" "$dir.new/$(printf '%s' "$f" | md5sum | cut -c1-12)-$(basename "$f")"
+done < "$tmp/files"
+rm -rf "$dir"
+mv "$dir.new" "$dir"
+
+cat > "$conf.new" << EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- Written by rex-fonts for Rex under Wine; rebuilt when fonts change. -->
+<fontconfig>
+	<dir>$dir</dir>
+	<cachedir>$data/fontcache</cachedir>
+</fontconfig>
+EOF
+FONTCONFIG_FILE=$conf.new fc-cache "$dir" > /dev/null 2>&1 || true
+mv "$conf.new" "$conf"

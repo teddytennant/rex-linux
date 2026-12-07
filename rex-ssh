@@ -1,0 +1,135 @@
+#!/bin/sh
+# Rex for Windows reaches a host by running `ssh [options] -- HOST COMMAND...`.
+# ssh.exe in the Wine prefix forwards that call here, to a native process. For
+# this machine we run COMMAND directly, the way sshd would (no sshd, no keys,
+# no open port). Any other host goes to the real ssh.
+
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"
+
+# ssh.exe passes a private directory: Wine gives a Linux process /dev/null for
+# stdin and stdout, so stdio goes through FIFOs there and the exit status
+# comes back in a file.
+status_file=
+if [ "${1-}" = --rex-fifo ]; then
+	d=$2
+	shift 2
+	mkdir -m 700 "$d" && mkfifo -m 600 "$d/in" "$d/out" "$d/err" || exit 255
+	: > "$d/ready"
+	exec < "$d/in" > "$d/out" 2> "$d/err"
+	rm -f "$d/in" "$d/out" "$d/err" "$d/ready"
+	status_file=$d/status
+fi
+
+if [ -n "${REX_SSH_LOG-}" ]; then
+	{ printf '%s ssh' "$(date +%T)"; printf ' [%s]' "$@"; echo; } >> "$REX_SSH_LOG"
+	exec 2>> "$REX_SSH_LOG"
+fi
+
+unset WINEPREFIX WINEDEBUG WINEDLLOVERRIDES WINELOADERNOEXEC WINESERVERSOCKET
+# Started from inside a Rex terminal these point at that terminal's server.
+unset REX_SERVER REX_SESSION REX_BLOCK REX_CLIENT
+
+finish() {
+	[ -n "$status_file" ] && printf '%s\n' "$1" > "$status_file"
+	exit "$1"
+}
+
+host=
+skip=
+fwd=
+nocmd=
+for a in "$@"; do
+	if [ -n "$skip" ]; then
+		[ "$skip" = L ] && fwd="$fwd $a"
+		skip=
+		continue
+	fi
+	case $a in
+	--) continue ;;
+	-L) skip=L; continue ;;
+	-L*) fwd="$fwd ${a#-L}"; continue ;;
+	-N) nocmd=1; continue ;;
+	-[BbcDEeFIiJlmOoPpQRSWw]) skip=1; continue ;;
+	-*) continue ;;
+	*) host=$a; break ;;
+	esac
+done
+
+# ssh://user@host:port -> host
+h=${host#ssh://}
+h=${h##*@}
+h=${h%%/*}
+case $h in
+\[*\]*) h=${h#\[}; h=${h%%\]*} ;;
+*:*:*) ;;
+*) h=${h%%:*} ;;
+esac
+
+is_local() {
+	case $1 in
+	localhost | 127.0.0.1 | ::1 | local) return 0 ;;
+	esac
+	[ "$1" = "$(hostname 2>/dev/null)" ] || [ "$1" = "$(hostname -s 2>/dev/null)" ]
+}
+
+if [ -z "$host" ] || ! is_local "$h"; then
+	ssh "$@"
+	finish $?
+fi
+
+# -L [bind:]port:host:hostport or [bind:]port:/socket, served by socat until
+# the caller closes our stdin, which is how it tears down a real ssh -N.
+if [ -n "$fwd" ]; then
+	pids=
+	for f in $fwd; do
+		case $f in
+		*:/*)
+			listen=${f%%:/*}
+			target="UNIX-CONNECT:/${f#*:/}"
+			;;
+		*)
+			tport=${f##*:}
+			rest=${f%:*}
+			listen=${rest%:*}
+			target="TCP:${rest##*:}:$tport"
+			;;
+		esac
+		case $listen in
+		*:*) bind=${listen%:*}; port=${listen##*:} ;;
+		*) bind=127.0.0.1; port=$listen ;;
+		esac
+		case $bind in localhost | '') bind=127.0.0.1 ;; '*') bind=0.0.0.0 ;; esac
+		socat "TCP-LISTEN:$port,bind=$bind,reuseaddr,fork" "$target" &
+		pids="$pids $!"
+	done
+	sleep 0.2
+	for p in $pids; do
+		if ! kill -0 "$p" 2>/dev/null; then
+			echo "rex-ssh: could not forward port (is socat installed?)" >&2
+			kill $pids 2>/dev/null
+			finish 255
+		fi
+	done
+	if [ -n "$nocmd" ]; then
+		cat > /dev/null
+		kill $pids 2>/dev/null
+		finish 0
+	fi
+	trap 'kill $pids 2>/dev/null' EXIT
+fi
+[ -n "$nocmd" ] && { cat > /dev/null; finish 0; }
+
+# Drop everything through the host, then run the rest as sshd would: joined
+# with spaces and handed to a shell.
+while [ $# -gt 0 ]; do
+	a=$1
+	shift
+	[ "$a" = "$host" ] && break
+done
+cd "$HOME" 2>/dev/null || cd /
+if [ $# -eq 0 ]; then
+	"${SHELL:-/bin/sh}" -l
+else
+	/bin/sh -c "$*"
+fi
+finish $?
