@@ -29,8 +29,22 @@ cfg=$2
 dir=$data/fonts
 conf=$data/fonts.conf
 
-if [ -f "$conf" ] && [ -z "$(find /usr/share/fonts /usr/local/share/fonts \
-	"$HOME/.local/share/fonts" "$HOME/.fonts" "$cfg" -newer "$conf" -print -quit 2> /dev/null)" ]; then
+# Font folders to watch for changes, including where NixOS keeps them.
+watch="/usr/share/fonts /usr/local/share/fonts $HOME/.local/share/fonts $HOME/.fonts
+	$HOME/.nix-profile/share/fonts /etc/profiles/per-user/${USER-}/share/fonts
+	/run/current-system/sw/share/X11/fonts"
+
+# A link whose font is gone (uninstalled, or a home folder moved to another
+# distro) also means a rebuild: Wine would get no font for that family.
+dead=
+if [ -d "$dir" ]; then
+	for l in "$dir"/*; do
+		[ -L "$l" ] && [ ! -e "$l" ] && { dead=1; break; }
+	done
+fi
+
+# shellcheck disable=SC2086
+if [ -f "$conf" ] && [ -z "$dead" ] && [ -z "$(find $watch "$cfg" -newer "$conf" -print -quit 2> /dev/null)" ]; then
 	exit 0
 fi
 
